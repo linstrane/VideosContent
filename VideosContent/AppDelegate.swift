@@ -1,26 +1,14 @@
-//
-//  AppDelegate.swift
-//  VideosContent
-//
-//  Created by Manoel Lins on 11/10/22.
-//
-
-import Cocoa
+import SwiftUI
 
 @main
-class AppDelegate: NSObject, NSApplicationDelegate {
+struct VideosContentApp: App {
+    @StateObject private var appState = AppState()
 
-    
-
-
-    func applicationDidFinishLaunching(_ aNotification: Notification) {
-        // Insert code here to initialize your application
+    var body: some Scene {
+        WindowGroup("VideosContent") {
+            ContentView()
+                .environmentObject(appState)
+                .frame(minWidth: 1200, minHeight: 760)
+        }
     }
-
-    func applicationWillTerminate(_ aNotification: Notification) {
-        // Insert code here to tear down your application
-    }
-
-
 }
-

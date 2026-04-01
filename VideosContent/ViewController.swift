@@ -111,6 +111,7 @@ class ViewController: NSViewController {
         let handle = pipe.fileHandleForReading
         let data = handle.readDataToEndOfFile()
         guard let result_s = NSString(data: data, encoding: String.Encoding.utf8.rawValue) else { return "none" }
+        print(result_s)
         return(String(result_s))
     }
     
@@ -118,28 +119,38 @@ class ViewController: NSViewController {
     {
         var videoFromFfprobeArray = [String]()
         let enumerator = FileManager.default.enumerator(atPath: folder)
-        while let filename = enumerator?.nextObject() as? String{
-            let url = URL(fileURLWithPath: folder+"/"+filename)
-            if (UseFFprobeCheckbox.state == NSControl.StateValue.on)
-            {
+        while let filename = enumerator?.nextObject() as? String {
+            // Skip hidden files (starting with ".")
+            if filename.hasPrefix(".") {
+                continue
+            }
+
+            let fullPath = folder + "/" + filename
+            let url = URL(fileURLWithPath: fullPath)
+
+            // Skip directories
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: fullPath, isDirectory: &isDirectory), isDirectory.boolValue {
+                continue
+            }
+
+            if UseFFprobeCheckbox.state == .on {
                 do {
-                    let videoFromFfprobe = try callffprobe(folder+"/"+filename)
-                    videoFromFfprobeArray = videoFromFfprobe.components(separatedBy: ",")
+                    let videoFromFfprobe = try callffprobe(fullPath)
+                    let videoFromFfprobeArray = videoFromFfprobe.components(separatedBy: ",")
                     let video = Video(url: url, details: videoFromFfprobeArray)
                     videoFiles.append(video)
-                }
-                catch {
+                } catch {
                     print("Error: \(error)")
                 }
             } else {
-                
-                    let video = Video(url: url)
-                    video.resolution = resolutionForLocalVideo(url: url)
-                    videoFiles.append(video)
-             
+                let video = Video(url: url)
+                video.resolution = resolutionForLocalVideo(url: url)
+                videoFiles.append(video)
             }
         }
         initFiles = videoFiles
+
     }
     
     
