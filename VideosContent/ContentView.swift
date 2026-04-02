@@ -17,6 +17,55 @@ struct ContentView: View {
             previewPane
         }
         .frame(minWidth: 1200, minHeight: 760)
+        .alert(item: Binding(
+            get: { appState.pendingDeleteVideo },
+            set: { newValue in
+                if newValue == nil {
+                    appState.cancelDelete()
+                }
+            }
+        )) { video in
+            Alert(
+                title: Text("Delete Video?"),
+                message: Text("Move \(video.name) to the Trash?"),
+                primaryButton: .destructive(Text("Delete")) {
+                    appState.deletePendingVideo()
+                },
+                secondaryButton: .cancel {
+                    appState.cancelDelete()
+                }
+            )
+        }
+        .sheet(isPresented: Binding(
+            get: { appState.conversionDraft != nil },
+            set: { newValue in
+                if !newValue {
+                    appState.cancelConversion()
+                }
+            }
+        )) {
+            if let draft = appState.conversionDraft {
+                VideoConversionSheet(
+                    draft: Binding(
+                        get: { appState.conversionDraft ?? draft },
+                        set: { appState.conversionDraft = $0 }
+                    ),
+                    isConverting: appState.isConvertingVideo,
+                    progress: appState.conversionProgress,
+                    onChooseOutput: {
+                        appState.chooseConversionDestination()
+                    },
+                    onCancel: {
+                        appState.cancelConversion()
+                    },
+                    onConvert: {
+                        Task {
+                            await appState.convertPendingVideo()
+                        }
+                    }
+                )
+            }
+        }
     }
 
     private var toolbar: some View {
@@ -25,6 +74,13 @@ struct ContentView: View {
                 Button("Folder...") {
                     appState.chooseFolder()
                 }
+
+                Button("Detect Similar Videos") {
+                    Task {
+                        await appState.detectSimilarVideos()
+                    }
+                }
+                .disabled(appState.allVideos.count < 2 || appState.isLoading || appState.isDetectingSimilarVideos)
 
                 Button("Refresh") {
                     Task {
@@ -53,6 +109,20 @@ struct ContentView: View {
                     }
                 ))
                 .fixedSize()
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
+
+            HStack(spacing: 12) {
+                Text("Strictness")
+                    .foregroundColor(.secondary)
+
+                Slider(value: $appState.detectionStrictness, in: 0 ... 1)
+                    .frame(width: 140)
+
+                Text(strictnessLabel)
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(.secondary)
+                    .frame(width: 44, alignment: .leading)
             }
             .frame(maxWidth: .infinity, alignment: .center)
 
@@ -96,6 +166,76 @@ struct ContentView: View {
         .padding(16)
     }
 
+    private var duplicateMatchesPane: some View {
+        Group {
+            if !appState.duplicateMatches.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Similar Duplicates")
+                            .font(.headline)
+
+                        ForEach(appState.duplicateMatches) { match in
+                            HStack(spacing: 10) {
+                                Text(match.scoreText)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundColor(.secondary)
+                                    .frame(width: 48, alignment: .leading)
+                                Text(match.first.name)
+                                    .lineLimit(1)
+                                Text("vs")
+                                    .foregroundColor(.secondary)
+                                Text(match.second.name)
+                                    .lineLimit(1)
+                            }
+                            .font(.caption)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
+                .frame(maxHeight: 120)
+            }
+        }
+    }
+
+    private var strictnessLabel: String {
+        String(format: "%.0f%%", appState.detectionStrictness * 100)
+    }
+
+    private var containmentMatchesPane: some View {
+        Group {
+            if !appState.containmentMatches.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Contained Clips")
+                            .font(.headline)
+
+                        ForEach(appState.containmentMatches) { match in
+                            HStack(spacing: 10) {
+                                Text(match.scoreText)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundColor(.secondary)
+                                    .frame(width: 48, alignment: .leading)
+                                Text(match.clip.name)
+                                    .lineLimit(1)
+                                Text("in")
+                                    .foregroundColor(.secondary)
+                                Text(match.container.name)
+                                    .lineLimit(1)
+                                Text("@ \(match.startTimeText)")
+                                    .foregroundColor(.secondary)
+                            }
+                            .font(.caption)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
+                .frame(maxHeight: 140)
+            }
+        }
+    }
+
     private var videosPane: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Videos")
@@ -114,15 +254,21 @@ struct ContentView: View {
                         }
 
                         ForEach(appState.displayedVideos) { video in
-                            VideoRow(
-                                video: video,
-                                columnWidths: columnWidths,
-                                isSelected: appState.selectedVideoID == video.id,
-                                onSelect: {
-                                    appState.selectVideo(id: video.id)
-                                    listHasFocus = true
-                                }
-                            )
+                        VideoRow(
+                            video: video,
+                            columnWidths: columnWidths,
+                            isSelected: appState.selectedVideoID == video.id,
+                            onSelect: {
+                                appState.selectVideo(id: video.id)
+                                listHasFocus = true
+                            },
+                            onConvert: {
+                                appState.beginConversion(for: video)
+                            },
+                            onDelete: {
+                                appState.confirmDelete(video: video)
+                            }
+                        )
                             .id(video.id)
                         }
                     }
@@ -150,6 +296,8 @@ struct ContentView: View {
             headerButton("Resolution", alignment: .leading, column: .resolution)
             headerButton("FPS", alignment: .trailing, column: .fps)
             headerButton("Bitrate", alignment: .trailing, column: .bitrate)
+            headerLabel("Convert", width: columnWidths.convert)
+            headerLabel("Delete", width: columnWidths.delete)
         }
         .font(.caption)
         .foregroundColor(.secondary)
@@ -182,6 +330,11 @@ struct ContentView: View {
         .overlay(resizeHandle(for: column), alignment: .trailing)
     }
 
+    private func headerLabel(_ text: String, width: CGFloat) -> some View {
+        Text(text)
+            .frame(width: width, alignment: .center)
+    }
+
     private var previewPane: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Preview")
@@ -194,13 +347,9 @@ struct ContentView: View {
                     .background(Color.black.opacity(0.85))
                     .cornerRadius(12)
 
-                if let video = appState.selectedVideo {
-                    metadataView(video)
-                } else {
-                    Text("Select a video to preview it.")
-                        .foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                }
+                metadataPane
+
+                similarVideosInfoPane
             }
 
             Spacer()
@@ -231,6 +380,35 @@ struct ContentView: View {
             Text(value)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private var metadataPane: some View {
+        Group {
+            if let video = appState.selectedVideo {
+                metadataView(video)
+            } else {
+                Text("Select a video to preview it.")
+                    .foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+        }
+        .frame(width: 360, alignment: .topLeading)
+    }
+
+    private var similarVideosInfoPane: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Similar Videos Info")
+                .font(.headline)
+
+            if appState.duplicateMatches.isEmpty && appState.containmentMatches.isEmpty {
+                Text("No similarity analysis results yet.")
+                    .foregroundColor(.secondary)
+            } else {
+                duplicateMatchesPane
+                containmentMatchesPane
+            }
+        }
+        .frame(minWidth: 360, maxWidth: .infinity, alignment: .topLeading)
     }
 
     private func resizeHandle(for column: SortColumn) -> some View {
@@ -359,24 +537,42 @@ private struct VideoRow: View {
     let columnWidths: ColumnWidths
     let isSelected: Bool
     let onSelect: () -> Void
+    let onConvert: () -> Void
+    let onDelete: () -> Void
 
     var body: some View {
-        Button(action: onSelect) {
-            HStack(spacing: 8) {
-                cell(video.name, width: columnWidths.fileName, alignment: .leading)
-                cell(video.folderPath, width: columnWidths.path, alignment: .leading)
-                cell(video.durationText, width: columnWidths.duration, alignment: .leading)
-                cell(video.sizeText, width: columnWidths.size, alignment: .trailing)
-                cell(video.resolutionText, width: columnWidths.resolution, alignment: .leading)
-                cell(video.fpsText, width: columnWidths.fps, alignment: .trailing)
-                cell(video.bitrateText, width: columnWidths.bitrate, alignment: .trailing)
+        HStack(spacing: 8) {
+            Button(action: onSelect) {
+                HStack(spacing: 8) {
+                    cell(video.name, width: columnWidths.fileName, alignment: .leading)
+                    cell(video.folderPath, width: columnWidths.path, alignment: .leading)
+                    cell(video.durationText, width: columnWidths.duration, alignment: .leading)
+                    cell(video.sizeText, width: columnWidths.size, alignment: .trailing)
+                    cell(video.resolutionText, width: columnWidths.resolution, alignment: .leading)
+                    cell(video.fpsText, width: columnWidths.fps, alignment: .trailing)
+                    cell(video.bitrateText, width: columnWidths.bitrate, alignment: .trailing)
+                }
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
-            .cornerRadius(8)
+            .buttonStyle(PlainButtonStyle())
+
+            Button(action: onConvert) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .frame(width: columnWidths.convert)
+            }
+            .buttonStyle(BorderlessButtonStyle())
+            .help("Convert Video")
+
+            Button(action: onDelete) {
+                Image(systemName: "trash")
+                    .frame(width: columnWidths.delete)
+            }
+            .buttonStyle(BorderlessButtonStyle())
         }
-        .buttonStyle(PlainButtonStyle())
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
+        .cornerRadius(8)
     }
 
     private func cell(_ text: String, width: CGFloat, alignment: Alignment) -> some View {
@@ -394,6 +590,8 @@ private struct ColumnWidths {
     var resolution: CGFloat = 120
     var fps: CGFloat = 80
     var bitrate: CGFloat = 90
+    var convert: CGFloat = 64
+    var delete: CGFloat = 56
 
     func width(for column: SortColumn) -> CGFloat {
         switch column {
@@ -430,6 +628,97 @@ private struct ColumnWidths {
             fps = width
         case .bitrate:
             bitrate = width
+        }
+    }
+}
+
+private struct VideoConversionSheet: View {
+    @Binding var draft: VideoConversionDraft
+    let isConverting: Bool
+    let progress: Double?
+    let onChooseOutput: () -> Void
+    let onCancel: () -> Void
+    let onConvert: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Convert Video")
+                .font(.headline)
+
+            Text(draft.sourceVideo.name)
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+
+            HStack(spacing: 16) {
+                conversionField("Width", text: $draft.widthText)
+                conversionField("Height", text: $draft.heightText)
+                conversionField("FPS", text: $draft.fpsText)
+                conversionField("Bitrate kb/s", text: $draft.bitrateText)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Output")
+                    .foregroundColor(.secondary)
+
+                HStack(spacing: 10) {
+                    TextField("Output Path", text: $draft.outputPath)
+                        .textFieldStyle(RoundedBorderTextFieldStyle())
+                        .disabled(isConverting)
+
+                    Button("Choose...") {
+                        onChooseOutput()
+                    }
+                    .disabled(isConverting)
+                }
+            }
+
+            Text("Clear a field to keep the source value.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+
+            if let progress {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Progress")
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Text("\(Int(progress * 100))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(.secondary)
+                    }
+
+                    ProgressView(value: progress, total: 1)
+                }
+            }
+
+            HStack {
+                Spacer()
+
+                Button("Cancel") {
+                    onCancel()
+                }
+                .disabled(isConverting)
+
+                Button(isConverting ? "Converting..." : "Convert") {
+                    onConvert()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(isConverting)
+            }
+        }
+        .padding(20)
+        .frame(width: 640)
+    }
+
+    private func conversionField(_ title: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .foregroundColor(.secondary)
+            TextField(title, text: text)
+                .textFieldStyle(RoundedBorderTextFieldStyle())
+                .disabled(isConverting)
+                .frame(width: 120)
         }
     }
 }
