@@ -12,6 +12,11 @@ struct ScannedVideo: Identifiable, Hashable {
     let fps: Double
     let bitrate: Double
 
+    var formatText: String {
+        let fileExtension = fileURL.pathExtension
+        return fileExtension.isEmpty ? "Unknown" : fileExtension.uppercased()
+    }
+
     var resolutionText: String {
         guard width > 0, height > 0 else {
             return "Unknown"

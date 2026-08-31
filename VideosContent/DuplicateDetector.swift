@@ -69,6 +69,97 @@ struct DuplicateDetector {
         )
     }
 
+    func detectSimilarVideos(
+        for referenceVideo: ScannedVideo,
+        in videos: [ScannedVideo],
+        strictness: Double
+    ) async -> SimilarVideoAnalysis {
+        let candidateVideos = videos.filter { $0.id != referenceVideo.id }
+        guard !candidateVideos.isEmpty else {
+            return SimilarVideoAnalysis(duplicates: [], containedClips: [])
+        }
+
+        let profile = DetectionProfile(strictness: strictness)
+        let allVideos = [referenceVideo] + candidateVideos
+        let fingerprints = await buildFingerprints(for: allVideos)
+
+        var duplicates: [DuplicateMatch] = []
+        var containedClips: [ClipContainmentMatch] = []
+        let referenceFingerprints = fingerprints[referenceVideo.id] ?? []
+
+        for candidate in candidateVideos {
+            let candidateFingerprints = fingerprints[candidate.id] ?? []
+            let duplicateScore = duplicateScore(
+                firstVideo: referenceVideo,
+                secondVideo: candidate,
+                firstFingerprints: referenceFingerprints,
+                secondFingerprints: candidateFingerprints,
+                profile: profile
+            )
+
+            if duplicateScore >= profile.duplicateThreshold {
+                duplicates.append(
+                    DuplicateMatch(
+                        first: referenceVideo,
+                        second: candidate,
+                        score: duplicateScore
+                    )
+                )
+            }
+
+            if referenceVideo.duration < candidate.duration,
+               let containment = containmentScore(
+                clip: referenceVideo,
+                container: candidate,
+                clipFingerprints: referenceFingerprints,
+                containerFingerprints: candidateFingerprints,
+                profile: profile
+               ) {
+                containedClips.append(
+                    ClipContainmentMatch(
+                        clip: referenceVideo,
+                        container: candidate,
+                        score: containment.score,
+                        startTime: containment.startTime
+                    )
+                )
+            }
+
+            if candidate.duration < referenceVideo.duration,
+               let containment = containmentScore(
+                clip: candidate,
+                container: referenceVideo,
+                clipFingerprints: candidateFingerprints,
+                containerFingerprints: referenceFingerprints,
+                profile: profile
+               ) {
+                containedClips.append(
+                    ClipContainmentMatch(
+                        clip: candidate,
+                        container: referenceVideo,
+                        score: containment.score,
+                        startTime: containment.startTime
+                    )
+                )
+            }
+        }
+
+        return SimilarVideoAnalysis(
+            duplicates: duplicates.sorted { lhs, rhs in
+                if lhs.score == rhs.score {
+                    return lhs.second.name.localizedCaseInsensitiveCompare(rhs.second.name) == .orderedAscending
+                }
+                return lhs.score > rhs.score
+            },
+            containedClips: containedClips.sorted { lhs, rhs in
+                if lhs.score == rhs.score {
+                    return lhs.clip.name.localizedCaseInsensitiveCompare(rhs.clip.name) == .orderedAscending
+                }
+                return lhs.score > rhs.score
+            }
+        )
+    }
+
     private func detectDuplicates(
         in videos: [ScannedVideo],
         fingerprints: [ScannedVideo.ID: [FrameFingerprint]],
@@ -524,4 +615,3 @@ private struct DetectionProfile {
         minimumContainmentMatches = 6 + Int(round(8 * clamped))
     }
 }
-
